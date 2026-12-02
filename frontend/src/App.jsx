@@ -1,454 +1,629 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTicketSocket } from './hooks/useTicketSocket';
+import { SAMPLE_PRESETS } from './data/demoTriage';
 
-function App() {
-  const {
-    tickets,
-    setTickets,
-    isConnected,
-    activeTicket,
-    setActiveTicketId,
-    loading,
-    isDemoMode
-  } = useTicketSocket();
+const CATEGORY_LABELS = {
+  technical_bug: 'Technical Bug',
+  billing: 'Billing',
+  account_issue: 'Account Issue',
+  general: 'General Inquiry'
+};
 
-  // Ingestion Form State
-  const [customerMail, setCustomerMail] = useState('');
-  const [rawText, setRawText] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+function formatTime(iso) {
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
 
-  // Manual Override Form State (tracks edits on activeTicket)
-  const [draftOverride, setDraftOverride] = useState('');
-  const [categoryOverride, setCategoryOverride] = useState('');
-  const [priorityOverride, setPriorityOverride] = useState('');
-  const [sentimentOverride, setSentimentOverride] = useState('');
-  const [savingOverride, setSavingOverride] = useState(false);
+function TicketEditor({ ticket, onSave, onDelete, onBackMobile }) {
+  const [draft, setDraft] = useState(() => ticket.drafted_response || '');
+  const [category, setCategory] = useState(() => ticket.classification?.category || 'general');
+  const [priority, setPriority] = useState(() => ticket.classification?.priority || 'medium');
+  const [sentiment, setSentiment] = useState(() => ticket.classification?.sentiment || 'neutral');
+  const [saving, setSaving] = useState(false);
+  const [saveToast, setSaveToast] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // Sync override state when active ticket changes
-  React.useEffect(() => {
-    if (activeTicket) {
-      setDraftOverride(activeTicket.drafted_response || '');
-      setCategoryOverride(activeTicket.classification?.category || 'general');
-      setPriorityOverride(activeTicket.classification?.priority || 'low');
-      setSentimentOverride(activeTicket.classification?.sentiment || 'neutral');
-    } else {
-      setDraftOverride('');
-    }
-  }, [activeTicket]);
+  const isCompleted = ticket.status === 'completed';
 
-  // Handle Mock Customer Ticket Ingestion
-  const handleIngestSubmit = async (e) => {
-    e.preventDefault();
-    if (!customerMail || !rawText) return;
-
-    setSubmitting(true);
-
-    if (isDemoMode) {
-      // Demo mode: create ticket locally
-      const demoTicket = {
-        id: 'demo-' + Date.now(),
-        customer_mail: customerMail,
-        raw_text: rawText,
-        status: 'pending',
-        created_at: new Date().toISOString(),
-        drafted_response: '',
-        classification: null
-      };
-      setTickets((prev) => [demoTicket, ...prev]);
-      setCustomerMail('');
-      setRawText('');
-      if (tickets.length === 0) {
-        setActiveTicketId(demoTicket.id);
-      }
-      // Simulate processing after 2 seconds
-      setTimeout(() => {
-        setTickets((prev) =>
-          prev.map((t) => t.id === demoTicket.id ? { ...t, status: 'processing' } : t)
-        );
-      }, 2000);
-      // Simulate completion after 5 seconds
-      setTimeout(() => {
-        setTickets((prev) =>
-          prev.map((t) => t.id === demoTicket.id ? {
-            ...t,
-            status: 'completed',
-            classification: { category: 'general', priority: 'medium', sentiment: 'neutral' },
-            drafted_response: `Thank you for reaching out regarding your issue. We have reviewed your request and our team is working on resolving it promptly. We will follow up with you at ${customerMail} within 24 hours.`
-          } : t)
-        );
-      }, 5000);
-      setSubmitting(false);
-      return;
-    }
-
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveToast('');
     try {
-      const res = await fetch('/api/data', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customer_mail: customerMail,
-          raw_text: rawText,
-          status: 'pending'
-        })
+      await onSave(ticket.id, {
+        drafted_response: draft,
+        classification: { category, priority, sentiment }
       });
-
-      if (res.ok) {
-        const data = await res.json();
-        setCustomerMail('');
-        setRawText('');
-        if (tickets.length === 0) {
-          setActiveTicketId(data.record.id);
-        }
-      } else {
-        console.error('Failed to submit ticket');
-      }
+      setSaveToast('Response approved & saved');
+      setTimeout(() => setSaveToast(''), 2500);
     } catch (err) {
-      console.error('Ingestion connection error:', err);
+      setSaveToast(`Failed to save (${err.message})`);
     } finally {
-      setSubmitting(false);
-    }
-  };
-
-  // Handle Manual Agent Override (PATCH)
-  const handleSaveOverride = async () => {
-    if (!activeTicket) return;
-
-    setSavingOverride(true);
-
-    if (isDemoMode) {
-      setTimeout(() => {
-        setTickets((prev) =>
-          prev.map((t) => t.id === activeTicket.id ? {
-            ...t,
-            status: 'completed',
-            drafted_response: draftOverride,
-            classification: {
-              category: categoryOverride,
-              priority: priorityOverride,
-              sentiment: sentimentOverride
-            }
-          } : t)
-        );
-        alert('Ticket successfully updated (Demo Mode)!');
-        setSavingOverride(false);
-      }, 500);
-      return;
-    }
-
-    try {
-      const res = await fetch(`/api/tickets/${activeTicket.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: 'completed',
-          drafted_response: draftOverride,
-          classification: {
-            category: categoryOverride,
-            priority: priorityOverride,
-            sentiment: sentimentOverride
-          }
-        })
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        // Update local state list
-        setTickets((prev) => 
-          prev.map((t) => (t.id === data.record.id ? data.record : t))
-        );
-        alert('Ticket successfully updated!');
-      } else {
-        alert('Failed to update ticket');
-      }
-    } catch (err) {
-      console.error('Error updating ticket:', err);
-    } finally {
-      setSavingOverride(false);
-    }
-  };
-
-  // Handle Ticket Delete
-  const handleDeleteTicket = async () => {
-    if (!activeTicket) return;
-    if (!window.confirm('Are you sure you want to delete this ticket?')) return;
-
-    if (isDemoMode) {
-      const remainingTickets = tickets.filter((t) => t.id !== activeTicket.id);
-      setTickets(remainingTickets);
-      if (remainingTickets.length > 0) {
-        setActiveTicketId(remainingTickets[0].id);
-      } else {
-        setActiveTicketId(null);
-      }
-      return;
-    }
-
-    try {
-      const res = await fetch(`/api/tickets/${activeTicket.id}`, {
-        method: 'DELETE'
-      });
-
-      if (res.ok) {
-        const remainingTickets = tickets.filter((t) => t.id !== activeTicket.id);
-        setTickets(remainingTickets);
-        if (remainingTickets.length > 0) {
-          setActiveTicketId(remainingTickets[0].id);
-        } else {
-          setActiveTicketId(null);
-        }
-      } else {
-        alert('Failed to delete ticket');
-      }
-    } catch (err) {
-      console.error('Error deleting ticket:', err);
+      setSaving(false);
     }
   };
 
   return (
-    <>
-      {/* Navigation Bar */}
-      <header className="navbar">
-        <div className="logo">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="#6366f1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-            <path d="M2 17L12 22L22 17" stroke="#6366f1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-            <path d="M2 12L12 17L22 12" stroke="#6366f1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-          </svg>
-          TriageSystem AI
-        </div>
-        <div className="status-indicator">
-          <span className={`dot ${isConnected ? 'live' : 'offline'}`} />
-          <span>{isConnected ? (isDemoMode ? 'Demo Mode (Mock Data)' : 'Real-Time Sync Online') : 'Connecting WebSocket...'}</span>
-        </div>
-      </header>
+    <div className="detail-inner">
+      <button type="button" className="mobile-back-btn" onClick={onBackMobile}>
+        ← Back to Inbox
+      </button>
 
-      {isDemoMode && (
-        <div style={{ backgroundColor: 'var(--accent-indigo)', color: 'white', textAlign: 'center', padding: '0.5rem', fontSize: '0.9rem' }}>
-          <strong>Demo Mode Active:</strong> Live backend not connected. Using local state and mock data.
-        </div>
-      )}
-
-      {/* Main Body */}
-      <main className="dashboard-container">
-        
-        {/* Sidebar - Tickets List */}
-        <section className="sidebar">
-          <div className="sidebar-header">
-            <h2>Inbox ({tickets.length})</h2>
-            {loading && <span className="spinner" />}
-          </div>
-          
-          <div className="ticket-list">
-            {tickets.length === 0 ? (
-              <div className="empty-state" style={{ padding: '2rem 1rem' }}>
-                No tickets in queue
-              </div>
-            ) : (
-              tickets.map((ticket) => (
-                <div
-                  key={ticket.id}
-                  className={`ticket-card ${activeTicket?.id === ticket.id ? 'active' : ''}`}
-                  onClick={() => setActiveTicketId(ticket.id)}
-                >
-                  <div className="ticket-card-header">
-                    <span className="ticket-email">{ticket.customer_mail}</span>
-                    <span className="ticket-time">
-                      {new Date(ticket.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                  </div>
-                  <p className="ticket-preview">{ticket.raw_text}</p>
-                  <div>
-                    <span className={`badge ${ticket.status || 'pending'}`}>
-                      {ticket.status === 'processing' && <span className="spinner" style={{ marginRight: '0.25rem' }} />}
-                      {ticket.status || 'pending'}
-                    </span>
-                    {ticket.classification?.priority && (
-                      <span className="badge" style={{ marginLeft: '0.5rem', backgroundColor: 'rgba(255,255,255,0.05)', color: 'var(--text-secondary)' }}>
-                        {ticket.classification.priority}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))
+      {/* Ticket Header */}
+      <div className="detail-header">
+        <div className="detail-header-info">
+          <div className="detail-title-row">
+            <h1>{ticket.customer_mail}</h1>
+            <span className={`badge ${ticket.status || 'pending'}`}>
+              {ticket.status === 'processing' && <span className="spinner" />}
+              {ticket.status || 'pending'}
+            </span>
+            {ticket.trace?.cacheHit && (
+              <span className="badge cache-hit">pgvector Cache Hit · -40% LLM Cost</span>
             )}
           </div>
-        </section>
+          <p className="detail-meta-line">
+            <span>ID: {ticket.id}</span>
+            <span>•</span>
+            <span>Received {formatTime(ticket.created_at)}</span>
+            {ticket.classification?.category && (
+              <>
+                <span>•</span>
+                <span>{CATEGORY_LABELS[ticket.classification.category] || ticket.classification.category}</span>
+              </>
+            )}
+          </p>
+        </div>
 
-        {/* Workspace details & Ingestion Portal */}
-        <section className="detail-area">
-          <div className="detail-header">
-            <div className="detail-header-info">
-              {activeTicket ? (
-                <>
-                  <h1>Triage Ticket</h1>
-                  <span className="ticket-email" style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>ID: {activeTicket.id}</span>
-                </>
-              ) : (
-                <h1>Select a Ticket</h1>
-              )}
-            </div>
-            {activeTicket && (
-              <button className="btn btn-secondary" style={{ borderColor: 'var(--accent-rose)', color: 'var(--accent-rose)' }} onClick={handleDeleteTicket}>
-                Delete Ticket
+        <div className="detail-actions">
+          {confirmDelete ? (
+            <div className="confirm-delete-group">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => onDelete(ticket.id)}
+              >
+                Confirm Delete
               </button>
-            )}
-          </div>
-
-          <div className="detail-content">
-            {/* Left: Active Ticket & AI Draft Details */}
-            {activeTicket ? (
-              <div className="card-container">
-                {/* 1. Customer Query Text */}
-                <div className="section-card">
-                  <h3 className="section-title">Customer Message</h3>
-                  <p className="ticket-raw-text">{activeTicket.raw_text}</p>
-                  <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                    <strong>Submitted by:</strong> {activeTicket.customer_mail}
-                  </div>
-                </div>
-
-                {/* 2. AI Draft & Manual Response Override */}
-                <div className="section-card">
-                  <h3 className="section-title">
-                    AI Response Draft & Action
-                    {activeTicket.status === 'completed' && <span className="badge completed">Ready</span>}
-                    {(activeTicket.status === 'pending' || activeTicket.status === 'processing') && (
-                      <span className="badge processing">
-                        <span className="spinner" style={{ marginRight: '0.25rem' }} />
-                        Analyzing AI classification...
-                      </span>
-                    )}
-                  </h3>
-                  
-                  <textarea
-                    className="draft-textarea"
-                    value={draftOverride}
-                    onChange={(e) => setDraftOverride(e.target.value)}
-                    placeholder="AI drafted response will appear here once processed. You can manually edit this text..."
-                    disabled={activeTicket.status !== 'completed'}
-                  />
-                  
-                  <div className="btn-container">
-                    <button 
-                      className="btn btn-primary" 
-                      onClick={handleSaveOverride}
-                      disabled={savingOverride || activeTicket.status !== 'completed'}
-                    >
-                      {savingOverride ? 'Saving...' : 'Approve & Save Response'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="empty-state">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                </svg>
-                Select a ticket from the inbox list or ingest sample data to start triaging.
-              </div>
-            )}
-
-            {/* Right: Metadata Overrides & Mock Customer Ingestion Form */}
-            <div className="card-container">
-              
-              {/* Active Ticket Metadata Overrides */}
-              {activeTicket && (
-                <div className="section-card">
-                  <h3 className="section-title">Triage Classification</h3>
-                  
-                  <div className="meta-panel">
-                    <div className="form-group">
-                      <label>AI Category</label>
-                      <select 
-                        className="form-control" 
-                        value={categoryOverride} 
-                        onChange={(e) => setCategoryOverride(e.target.value)}
-                        disabled={activeTicket.status !== 'completed'}
-                      >
-                        <option value="technical_bug">Technical Bug</option>
-                        <option value="billing">Billing</option>
-                        <option value="account_issue">Account Issue</option>
-                        <option value="general">General Inquiry</option>
-                      </select>
-                    </div>
-
-                    <div className="form-group">
-                      <label>Priority</label>
-                      <select 
-                        className="form-control" 
-                        value={priorityOverride} 
-                        onChange={(e) => setPriorityOverride(e.target.value)}
-                        disabled={activeTicket.status !== 'completed'}
-                      >
-                        <option value="low">Low</option>
-                        <option value="medium">Medium</option>
-                        <option value="high">High</option>
-                        <option value="urgent">Urgent</option>
-                      </select>
-                    </div>
-
-                    <div className="form-group">
-                      <label>Sentiment</label>
-                      <select 
-                        className="form-control" 
-                        value={sentimentOverride} 
-                        onChange={(e) => setSentimentOverride(e.target.value)}
-                        disabled={activeTicket.status !== 'completed'}
-                      >
-                        <option value="happy">Happy</option>
-                        <option value="neutral">Neutral</option>
-                        <option value="frustrated">Frustrated</option>
-                        <option value="angry">Angry</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Customer Portal Ingestion Form */}
-              <div className="customer-form-container">
-                <h3 className="section-title">Mock Ingestion Portal</h3>
-                <form onSubmit={handleIngestSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                  <div className="form-group">
-                    <label htmlFor="mail">Customer Email</label>
-                    <input
-                      id="mail"
-                      type="email"
-                      className="form-control"
-                      placeholder="customer@domain.com"
-                      value={customerMail}
-                      onChange={(e) => setCustomerMail(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div className="form-group">
-                    <label htmlFor="text">Issue Description</label>
-                    <textarea
-                      id="text"
-                      className="form-control"
-                      placeholder="Describe the technical issue, billing problem, or general query..."
-                      value={rawText}
-                      onChange={(e) => setRawText(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={submitting}>
-                    {submitting ? 'Submitting...' : 'Submit New Ticket'}
-                  </button>
-                </form>
-              </div>
-
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setConfirmDelete(false)}
+              >
+                Cancel
+              </button>
             </div>
-          </div>
-        </section>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-ghost-danger"
+              onClick={() => setConfirmDelete(true)}
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      </div>
 
-      </main>
-    </>
+      {/* Customer Message */}
+      <section className="section-card">
+        <div className="section-title">
+          <span>Customer Message</span>
+          <span className="subtle-meta">Inbound Support Ticket</span>
+        </div>
+        <p className="ticket-raw-text">{ticket.raw_text}</p>
+      </section>
+
+      {/* Unified AI Classification + Response Draft */}
+      <section className="section-card">
+        <div className="section-title">
+          <span>AI Triage &amp; Draft Response</span>
+          {!isCompleted ? (
+            <span className="badge processing">
+              <span className="spinner" />
+              {ticket.status === 'pending' ? 'Queued in Redis...' : 'Classifying & drafting...'}
+            </span>
+          ) : (
+            <span className="badge completed">Ready for Review</span>
+          )}
+        </div>
+
+        <div className="classification-row">
+          <div className="form-group">
+            <label htmlFor="cat-select">Category</label>
+            <select
+              id="cat-select"
+              className="form-control"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              disabled={!isCompleted}
+            >
+              <option value="technical_bug">Technical Bug</option>
+              <option value="billing">Billing</option>
+              <option value="account_issue">Account Issue</option>
+              <option value="general">General Inquiry</option>
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="pri-select">Priority</label>
+            <select
+              id="pri-select"
+              className="form-control"
+              value={priority}
+              onChange={(e) => setPriority(e.target.value)}
+              disabled={!isCompleted}
+            >
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="urgent">Urgent</option>
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="sen-select">Sentiment</label>
+            <select
+              id="sen-select"
+              className="form-control"
+              value={sentiment}
+              onChange={(e) => setSentiment(e.target.value)}
+              disabled={!isCompleted}
+            >
+              <option value="happy">Happy</option>
+              <option value="neutral">Neutral</option>
+              <option value="frustrated">Frustrated</option>
+              <option value="angry">Angry</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="form-group">
+          <label htmlFor="draft-box">Suggested Reply</label>
+          <textarea
+            id="draft-box"
+            className="draft-textarea"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={
+              isCompleted
+                ? 'Edit or approve the AI-drafted reply...'
+                : 'AI worker is generating classification and reply...'
+            }
+            disabled={!isCompleted}
+          />
+        </div>
+
+        <div className="draft-footer">
+          <span className="save-toast" role="status" aria-live="polite">
+            {saveToast}
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleSave}
+            disabled={saving || !isCompleted}
+          >
+            {saving ? 'Saving...' : 'Approve & Save Reply'}
+          </button>
+        </div>
+
+        {/* Collapsible Pipeline Execution Trace */}
+        {ticket.trace && (
+          <details className="trace-details">
+            <summary className="trace-summary">
+              <span>Pipeline Execution Trace</span>
+              <span className="trace-summary-pills">
+                <span className="trace-pill">Queue {ticket.trace.queueTimeMs}ms</span>
+                {ticket.trace.latencyMs !== null && (
+                  <span className="trace-pill">Total {ticket.trace.latencyMs}ms</span>
+                )}
+                <span className={`trace-pill ${ticket.trace.cacheHit ? 'pill-hit' : 'pill-llm'}`}>
+                  {ticket.trace.cacheHit ? 'PGVECTOR CACHE HIT' : 'DEEPSEEK INFERENCE'}
+                </span>
+              </span>
+            </summary>
+            <div className="trace-steps">
+              <div className="trace-step">
+                <strong>1. BullMQ / Redis Queue</strong>
+                <span>Accepted ticket <code>{ticket.id}</code> and dispatched worker job ({ticket.trace.queueTimeMs}ms)</span>
+              </div>
+              <div className="trace-step">
+                <strong>2. Embedding + Supabase pgvector Cache</strong>
+                <span>
+                  Model: {ticket.trace.embeddingModel} ·{' '}
+                  {ticket.trace.cacheHit
+                    ? `Matched ${ticket.trace.matchedId} (similarity ${ticket.trace.similarity}) → LLM bypassed`
+                    : `Max similarity ${ticket.trace.similarity ?? '—'} (< 0.85 threshold) → Cache miss`}
+                </span>
+              </div>
+              <div className="trace-step">
+                <strong>3. AI Triage &amp; Socket.io Delivery</strong>
+                <span>
+                  {ticket.trace.model} · Status pushed live to agent dashboard
+                </span>
+              </div>
+            </div>
+          </details>
+        )}
+      </section>
+    </div>
   );
 }
 
-export default App;
+export default function App() {
+  const {
+    tickets,
+    isConnected,
+    activeTicket,
+    setActiveTicketId,
+    loading,
+    isDemoMode,
+    apiBase,
+    createTicket,
+    saveOverride,
+    deleteTicket,
+    connectBackend,
+    switchToDemo,
+    resetDemo
+  } = useTicketSocket();
 
-// App component structure optimized for performance
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
+
+  // Modals / Popovers
+  const [newTicketOpen, setNewTicketOpen] = useState(false);
+  const [customerMail, setCustomerMail] = useState('');
+  const [rawText, setRawText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [apiInput, setApiInput] = useState(() => apiBase || '');
+  const [settingsMsg, setSettingsMsg] = useState('');
+
+  const filteredTickets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return tickets.filter((t) => {
+      if (statusFilter === 'completed' && t.status !== 'completed') return false;
+      if (statusFilter === 'queue' && t.status === 'completed') return false;
+      if (!q) return true;
+      return (
+        t.customer_mail.toLowerCase().includes(q) ||
+        t.raw_text.toLowerCase().includes(q) ||
+        (t.classification?.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [tickets, searchQuery, statusFilter]);
+
+  const queueCount = useMemo(
+    () => tickets.filter((t) => t.status !== 'completed').length,
+    [tickets]
+  );
+
+  const handleSelectTicket = (id) => {
+    setActiveTicketId(id);
+    setMobileShowDetail(true);
+  };
+
+  const handleNewTicketSubmit = async (e) => {
+    e.preventDefault();
+    if (!customerMail.trim() || !rawText.trim()) return;
+    setSubmitting(true);
+    try {
+      await createTicket(customerMail.trim(), rawText.trim());
+      setCustomerMail('');
+      setRawText('');
+      setNewTicketOpen(false);
+      setMobileShowDetail(true);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const applyPreset = (preset) => {
+    setCustomerMail(preset.email);
+    setRawText(preset.text);
+  };
+
+  const handleBackendConnect = async (e) => {
+    e.preventDefault();
+    const res = await connectBackend(apiInput);
+    setSettingsMsg(res.message);
+  };
+
+  const editorKey = activeTicket
+    ? `${activeTicket.id}:${activeTicket.status}:${activeTicket.drafted_response || ''}`
+    : 'empty';
+
+  return (
+    <div className="app-shell">
+      {/* Clean Single-Row Header */}
+      <header className="navbar">
+        <div className="nav-brand">
+          <div className="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="#60a5fa" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M2 17L12 22L22 17" stroke="#60a5fa" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M2 12L12 17L22 12" stroke="#60a5fa" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </div>
+          <div>
+            <div className="brand-title-row">
+              <span className="brand-name">TriageSystem AI</span>
+              <span className={`mode-pill ${isDemoMode ? 'demo' : isConnected ? 'live' : 'offline'}`}>
+                <span className="mode-dot" />
+                {isDemoMode
+                  ? 'Interactive Demo'
+                  : isConnected
+                    ? 'Live WebSocket'
+                    : 'Connecting...'}
+              </span>
+            </div>
+            <p className="brand-sub">Redis Queue · pgvector Semantic Cache · DeepSeek Triage</p>
+          </div>
+        </div>
+
+        <div className="nav-actions">
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setNewTicketOpen(true)}
+          >
+            + New Ticket
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setSettingsOpen((prev) => !prev)}
+          >
+            Backend API
+          </button>
+          {isDemoMode && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              title="Reset sample inbox"
+              onClick={resetDemo}
+            >
+              Reset
+            </button>
+          )}
+          <a
+            className="btn btn-secondary btn-sm"
+            href="https://github.com/JohnAnnish/Ticket_Triage_System"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GitHub
+          </a>
+        </div>
+      </header>
+
+      {/* Collapsible Backend API Panel */}
+      {settingsOpen && (
+        <section className="backend-panel">
+          <form className="backend-form" onSubmit={handleBackendConnect}>
+            <div className="form-group backend-input-wrap">
+              <label htmlFor="api-url-input">
+                Optional Express + Socket.io Backend URL{' '}
+                <span className="subtle-meta">(leave empty to use Interactive Demo mode)</span>
+              </label>
+              <input
+                id="api-url-input"
+                type="url"
+                className="form-control"
+                placeholder="https://your-ticket-triage-api.onrender.com"
+                value={apiInput}
+                onChange={(e) => setApiInput(e.target.value)}
+              />
+            </div>
+            <div className="backend-btns">
+              <button type="submit" className="btn btn-primary btn-sm">
+                Connect Live API
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setApiInput('');
+                  switchToDemo();
+                  setSettingsMsg('Switched to Interactive Demo mode.');
+                }}
+              >
+                Use Demo Mode
+              </button>
+            </div>
+          </form>
+          {settingsMsg && <p className="settings-msg">{settingsMsg}</p>}
+        </section>
+      )}
+
+      {/* Main 2-Pane Workspace */}
+      <main className={`dashboard-container ${mobileShowDetail ? 'mobile-detail-open' : ''}`}>
+        {/* Left: Searchable Inbox */}
+        <aside className="sidebar">
+          <div className="sidebar-top">
+            <div className="sidebar-heading">
+              <h2>Inbox ({tickets.length})</h2>
+              {loading && <span className="spinner" />}
+            </div>
+
+            <input
+              type="search"
+              className="search-input"
+              placeholder="Search email or issue..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+
+            <div className="filter-tabs" role="tablist" aria-label="Filter tickets by status">
+              <button
+                type="button"
+                className={`filter-tab ${statusFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setStatusFilter('all')}
+              >
+                All ({tickets.length})
+              </button>
+              <button
+                type="button"
+                className={`filter-tab ${statusFilter === 'completed' ? 'active' : ''}`}
+                onClick={() => setStatusFilter('completed')}
+              >
+                Ready ({tickets.length - queueCount})
+              </button>
+              <button
+                type="button"
+                className={`filter-tab ${statusFilter === 'queue' ? 'active' : ''}`}
+                onClick={() => setStatusFilter('queue')}
+              >
+                In Queue ({queueCount})
+              </button>
+            </div>
+          </div>
+
+          <div className="ticket-list">
+            {filteredTickets.length === 0 ? (
+              <div className="empty-state">No matching tickets</div>
+            ) : (
+              filteredTickets.map((ticket) => (
+                <button
+                  type="button"
+                  key={ticket.id}
+                  className={`ticket-card ${activeTicket?.id === ticket.id ? 'active' : ''}`}
+                  onClick={() => handleSelectTicket(ticket.id)}
+                >
+                  <div className="ticket-card-header">
+                    <span className="ticket-email">{ticket.customer_mail}</span>
+                    <span className="ticket-time">{formatTime(ticket.created_at)}</span>
+                  </div>
+                  <p className="ticket-preview">{ticket.raw_text}</p>
+                  <div className="ticket-tags">
+                    <span className={`badge ${ticket.status || 'pending'}`}>
+                      {ticket.status === 'processing' && <span className="spinner" />}
+                      {ticket.status || 'pending'}
+                    </span>
+                    {ticket.classification?.priority && (
+                      <span className={`badge priority-${ticket.classification.priority}`}>
+                        {ticket.classification.priority}
+                      </span>
+                    )}
+                    {ticket.trace?.cacheHit && <span className="badge cache-hit">Cache Hit</span>}
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </aside>
+
+        {/* Right: Focused Ticket Workspace */}
+        <section className="detail-area">
+          {activeTicket ? (
+            <TicketEditor
+              key={editorKey}
+              ticket={activeTicket}
+              onSave={saveOverride}
+              onDelete={deleteTicket}
+              onBackMobile={() => setMobileShowDetail(false)}
+            />
+          ) : (
+            <div className="empty-state">
+              <p>Select a ticket from the inbox or click <strong>+ New Ticket</strong> to test the pipeline.</p>
+            </div>
+          )}
+        </section>
+      </main>
+
+      {/* Clean Modal for Simulating / Submitting a New Ticket */}
+      {newTicketOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-ticket-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setNewTicketOpen(false);
+          }}
+        >
+          <div className="modal-card">
+            <div className="modal-header">
+              <div>
+                <h2 id="new-ticket-title">Simulate Incoming Support Ticket</h2>
+                <p className="subtle-meta">
+                  Enqueues into Redis/BullMQ → checks pgvector semantic cache → classifies &amp; drafts reply
+                </p>
+              </div>
+              <button
+                type="button"
+                className="modal-close"
+                aria-label="Close modal"
+                onClick={() => setNewTicketOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="preset-block">
+              <span className="preset-label">Quick presets</span>
+              <div className="preset-chips">
+                {SAMPLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="preset-chip"
+                    onClick={() => applyPreset(preset)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <form className="modal-form" onSubmit={handleNewTicketSubmit}>
+              <div className="form-group">
+                <label htmlFor="modal-email">Customer Email</label>
+                <input
+                  id="modal-email"
+                  type="email"
+                  className="form-control"
+                  placeholder="customer@domain.com"
+                  value={customerMail}
+                  onChange={(e) => setCustomerMail(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="modal-text">Issue Description</label>
+                <textarea
+                  id="modal-text"
+                  className="form-control"
+                  rows={4}
+                  placeholder="Describe the billing issue, technical error, or account request..."
+                  value={rawText}
+                  onChange={(e) => setRawText(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setNewTicketOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={submitting}>
+                  {submitting ? 'Submitting...' : 'Enqueue & Triage Ticket'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
